@@ -1,2 +1,2 @@
 #!/bin/bash
-python scheduler.py
+python run_bot.py
