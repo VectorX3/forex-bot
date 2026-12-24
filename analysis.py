@@ -1,115 +1,71 @@
-import pandas as pd
-import ta
-from config import EMA_FAST, EMA_SLOW, EMA_TREND, RSI_PERIOD, RSI_OB, RSI_OS
+import math
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+FRAMES = (60, 30, 15, 5)
 
 
-def calculate_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Add technical indicators to a candle DataFrame.
-    Adds: EMA Fast, EMA Slow, EMA Trend, RSI, MACD
-    """
-    close = df["Close"]
-
-    # ── EMAs ──────────────────────────────────────────
-    df["ema_fast"]  = ta.trend.ema_indicator(close, window=EMA_FAST)
-    df["ema_slow"]  = ta.trend.ema_indicator(close, window=EMA_SLOW)
-    df["ema_trend"] = ta.trend.ema_indicator(close, window=EMA_TREND)
-
-    # ── RSI ───────────────────────────────────────────
-    df["rsi"] = ta.momentum.rsi(close, window=RSI_PERIOD)
-
-    # ── MACD ──────────────────────────────────────────
-    macd = ta.trend.MACD(close)
-    df["macd"]        = macd.macd()
-    df["macd_signal"] = macd.macd_signal()
-    df["macd_diff"]   = macd.macd_diff()  # histogram
-
-    return df
+def recent(stamp, now, age):
+    return type(stamp) is int and 0 <= now - stamp <= age
 
 
-def get_signal(df: pd.DataFrame) -> str:
-    """
-    Analyse the last two candles of a DataFrame
-    and return 'BUY', 'SELL', or 'NEUTRAL'.
-    """
-    df = calculate_indicators(df)
-    df.dropna(inplace=True)
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
 
-    if len(df) < 3:
-        return "NEUTRAL"
 
-    # Get the last two candles for crossover detection
-    prev = df.iloc[-2]
-    curr = df.iloc[-1]
+def ema(values, period):
+    avg = sum(values[:period]) / period
+    for value in values[period:]:
+        avg += 2 / (period + 1) * (value - avg)
+    return avg
 
-    # ── BUY Conditions ────────────────────────────────
-    ema_bull        = curr["ema_fast"] > curr["ema_slow"]
-    trend_bull      = curr["Close"]    > curr["ema_trend"]
-    rsi_bull        = curr["rsi"]      < RSI_OB
-    macd_cross_bull = (prev["macd_diff"] < 0) and (curr["macd_diff"] > 0)
 
-    # ── SELL Conditions ───────────────────────────────
-    ema_bear        = curr["ema_fast"] < curr["ema_slow"]
-    trend_bear      = curr["Close"]    < curr["ema_trend"]
-    rsi_bear        = curr["rsi"]      > RSI_OS
-    macd_cross_bear = (prev["macd_diff"] > 0) and (curr["macd_diff"] < 0)
-
-    # ── Decision ──────────────────────────────────────
-    buy_score  = sum([ema_bull, trend_bull, rsi_bull, macd_cross_bull])
-    sell_score = sum([ema_bear, trend_bear, rsi_bear, macd_cross_bear])
-
-    if buy_score >= 3:
+def direction(bars, minutes, now):
+    # Closes in the feed are consecutive from first_close_at, inclusive.
+    prices = bars["closes"]
+    step = minutes * 60
+    if not isinstance(prices, list) or len(prices) < 200:
+        return None
+    last = bars["first_close_at"] + (len(prices) - 1) * step
+    if type(bars["first_close_at"]) is not int or last != now // step * step:
+        return None
+    if not all(number(p) and p > 0 for p in prices):
+        return None
+    deltas = [b - a for a, b in zip(prices, prices[1:])]
+    gain = sum(max(0, d) for d in deltas[:14]) / 14
+    loss = sum(max(0, -d) for d in deltas[:14]) / 14
+    for d in deltas[14:]:
+        gain = (gain * 13 + max(0, d)) / 14
+        loss = (loss * 13 + max(0, -d)) / 14
+    rsi = 100 * gain / (gain + loss) if gain + loss else 50
+    fast, slow = ema(prices, 20), ema(prices, 50)
+    if fast > slow and rsi > 55:
         return "BUY"
-    elif sell_score >= 3:
+    if fast < slow and rsi < 45:
         return "SELL"
-    else:
-        return "NEUTRAL"
+    return None
 
 
-def analyse_pair(symbol: str, data: dict) -> dict:
-    """
-    Run multi-timeframe analysis on a single pair.
-    Returns a result dict with signals for each timeframe
-    and a final combined signal.
-
-    Args:
-        symbol : e.g. "EURUSD=X"
-        data   : dict with keys "4h", "1h", "15m" → DataFrames
-
-    Returns:
-        {
-            "symbol"  : "EURUSD=X",
-            "signal_4h"  : "BUY" | "SELL" | "NEUTRAL",
-            "signal_1h"  : "BUY" | "SELL" | "NEUTRAL",
-            "signal_15m" : "BUY" | "SELL" | "NEUTRAL",
-            "final"      : "BUY" | "SELL" | "NO SIGNAL",
-        }
-    """
-    result = {
-        "symbol"     : symbol,
-        "signal_4h"  : "NEUTRAL",
-        "signal_1h"  : "NEUTRAL",
-        "signal_15m" : "NEUTRAL",
-        "final"      : "NO SIGNAL",
-    }
-
-    # Analyse each timeframe
-    for tf in ["4h", "1h", "15m"]:
-        df = data.get(tf)
-        if df is not None and not df.empty:
-            signal = get_signal(df.copy())
-            result[f"signal_{tf}"] = signal
-        else:
-            result[f"signal_{tf}"] = "NEUTRAL"
-
-    # ── MTF Confluence: All 3 must agree ──────────────
-    signals = [result["signal_4h"], result["signal_1h"], result["signal_15m"]]
-
-    if signals.count("BUY")  == 3:
-        result["final"] = "BUY"
-    elif signals.count("SELL") == 3:
-        result["final"] = "SELL"
-    else:
-        result["final"] = "NO SIGNAL"
-
-    return result
+def signal(item, now):
+    asset = " ".join(item["asset"].upper().split())
+    offer = item["offer"]
+    pct = offer["percent"]
+    if (item["market"] != "Pocket Option OTC" or not asset.endswith(" OTC")
+            or offer["expiry_seconds"] != 60 or not recent(offer["at"], now, 10)
+            or not number(pct) or not 80 < pct <= 100):
+        return None
+    review = item["news"]
+    sources = review["sources"]
+    if (review["asset"].strip().upper() != asset or not recent(review["checked_at"], now, 300)
+            or review["verified"] is not True or review["calendar_checked"] is not True
+            or review["conflicting"] is not False or review["high_impact_within_30m"] is not False
+            or not isinstance(sources, list) or not sources
+            or not all(urlsplit(s).scheme == "https" and urlsplit(s).hostname for s in sources)):
+        return None
+    sides = {direction(item["frames"][str(m)], m, now) for m in FRAMES}
+    if len(sides) != 1 or None in sides:
+        return None
+    stamp = datetime.fromtimestamp(offer["at"], timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return asset, (f"DEMO • {sides.pop()} {asset}\n60-second expiry • {pct}% payout at {stamp}\n"
+                   "1h, 30m, 15m and 5m closed candles agree. News check clear.\n"
+                   "Check the payout before manual entry. Skip at 80% or below, or if the setup has changed.")
