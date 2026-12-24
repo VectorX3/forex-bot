@@ -1,5 +1,16 @@
 # Vector OTC demo signals
 
+The scanner also reads the public [Federal Reserve releases](https://www.federalreserve.gov/feeds/feeds.htm),
+[ECB releases](https://www.ecb.europa.eu/home/html/rss.en.html) and
+[ShowMyTrades economic calendar](https://showmytrades.com/docs/api/economic-calendar)
+every three minutes. The calendar publisher caches results for 15 minutes.
+Currency pairs containing a covered currency are blocked within 30 minutes of
+a relevant high-impact calendar event or an applicable Fed/ECB release. A failed
+or stale check pauses those pairs. See `macro_news` on `/health` for connectivity.
+This supplement covers scheduled macro events and those two publishers. The input
+feed must still provide the asset-specific review for conflicting or material
+headlines, especially for stocks, crypto and commodities.
+
 Render starts the web service and scanner with `python run_bot.py` (or `bash start.sh`).
 Keep the existing `BOT_TOKEN` and `CHAT_ID`. Set `OTC_FEED` to a continuously refreshed
 HTTPS snapshot endpoint or a mounted JSON file from a trusted provider. The previous

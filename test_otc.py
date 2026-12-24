@@ -24,6 +24,16 @@ def instrument():
 
 
 class SignalTests(unittest.TestCase):
+    def test_public_news_blocks_affected_currency_and_stale_checks(self):
+        import public_news
+        data = {"state": "ready", "checked_at": NOW, "events": [("EUR", NOW + 1800)],
+                "releases": {"USD": [NOW - 1800]}}
+        with patch.object(public_news, "snapshot", data):
+            self.assertFalse(public_news.permits("EUR/JPY OTC", NOW))
+            self.assertFalse(public_news.permits("GBP/USD OTC", NOW))
+            self.assertTrue(public_news.permits("AUD/CAD OTC", NOW))
+            self.assertFalse(public_news.permits("AUD/CAD OTC", NOW + 301))
+
     def test_render_entry_point_with_and_without_feed(self):
         import main
         with tempfile.TemporaryDirectory() as tmp:

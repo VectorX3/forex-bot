@@ -1,6 +1,7 @@
 from flask import Flask
 import os
 import main
+import public_news
 
 app = Flask(__name__)
 
@@ -12,7 +13,7 @@ def home():
 
 @app.route("/health")
 def health():
-    return {"status": "healthy", **main.status}
+    return {"status": "healthy", **main.status, "macro_news": public_news.health()}
 
 
 if __name__ == "__main__":

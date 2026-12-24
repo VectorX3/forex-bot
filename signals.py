@@ -1,5 +1,6 @@
 import time
 from analysis import signal
+from public_news import permits
 
 
 def scan(batch, db, chat, send, clock=time.time):
@@ -11,7 +12,7 @@ def scan(batch, db, chat, send, clock=time.time):
             alert = signal(item, now)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
             continue
-        if alert:
+        if alert and permits(alert[0], now):
             asset, message = alert
             # Reserve before delivery so ambiguous timeouts cannot duplicate an entry alert.
             with db:
